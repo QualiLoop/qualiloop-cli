@@ -1,0 +1,57 @@
+{
+  "name": "qualiloop",
+  "version": "0.4.0",
+  "mcpName": "com.qualiloop/qualiloop",
+  "description": "QualiLoop from the terminal, scripts, CI and coding agents: run tests and release gates, read problems, write tests. The qualiloop CLI and its MCP server.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/QualiLoop/qualiloop-cli",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QualiLoop/qualiloop-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/QualiLoop/qualiloop-cli/issues"
+  },
+  "keywords": [
+    "qualiloop",
+    "ai-agent",
+    "llm",
+    "testing",
+    "evaluation",
+    "release-gate",
+    "ci",
+    "cli",
+    "mcp",
+    "mcp-server"
+  ],
+  "type": "module",
+  "bin": {
+    "qualiloop": "dist/cli.js",
+    "ql": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.json && node scripts/copy-catalog.mjs",
+    "type-check": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/unit.test.mjs test/smoke.test.mjs test/package.test.mjs",
+    "start": "node dist/cli.js",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "commander": "14.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
+  }
+}
