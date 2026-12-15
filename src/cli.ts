@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline/promises';
 
 import { Command, CommanderError, Help, Option } from 'commander';
 
-import { ApiError, EXIT, QualiloopClient, VERSION } from './api.js';
+import { ApiError, EXIT, QualiloopClient, VERSION, type ConfirmationPreview } from './api.js';
 import { login } from './auth.js';
 import { bundledCatalog, bundledGuide, loadCatalog } from './catalog.js';
 import {
@@ -76,9 +76,16 @@ CLI or MCP?
   The MCP server (qualiloop mcp) suits chat apps and agents that cannot run
   commands, such as Claude Desktop. Set it up with: qualiloop mcp install
 
+Changes to what the judge flags:
+  Judging instructions, Do Not Flag lines, custom checks, the checks, the
+  judging level, and judging text or level for one launch are shown first and
+  made only after a yes: on a terminal you are asked; in a script add --yes.
+  Every such change is listed in the project's Judging options.
+
 Exit codes:
   0  done; with --wait, everything passed
-  1  what was checked failed: a gate said fail, a run found a major problem
+  1  what was checked failed: a gate said fail, a run found a major problem;
+     or you answered no to a change, so nothing changed
   2  the command or its arguments were wrong
   3  not signed in, the sign-in ended, or your role cannot do this
   4  not found
@@ -101,6 +108,7 @@ program
   .option('--url <url>', 'the QualiLoop address (or QUALILOOP_URL)')
   .option('--json', 'print the result as JSON, for scripts')
   .option('-p, --project <project>', 'the project: its number or name (or QUALILOOP_PROJECT)')
+  .option('--yes', 'answer yes to every question: deletes and changes to what the judge flags')
   .addHelpText('after', USE_EACH)
   .showHelpAfterError('(add --help for usage)')
   // Commander exits 1 on a wrong command or argument; 1 means "a check failed"
@@ -113,7 +121,11 @@ const run =
   async (...args: any[]): Promise<void> => {
     const command = args[args.length - 1] as Command;
     const opts = command.optsWithGlobals() as Opts;
-    const client = new QualiloopClient({ url: opts.url as string | undefined, kind: 'cli' });
+    const client = new QualiloopClient({
+      url: opts.url as string | undefined,
+      kind: 'cli',
+      confirmer: (preview) => confirmChange(preview, Boolean(opts.yes)),
+    });
     const ctx: Context = {
       client,
       out: output(Boolean(opts.json)),
@@ -187,6 +199,24 @@ const confirm = async (question: string): Promise<boolean> => {
   } finally {
     prompt.close();
   }
+};
+
+/**
+ * A change to what the judge flags: QualiLoop's preview is printed on
+ * stderr, so --json output stays clean, and asked on the terminal; --yes answers
+ * yes, for scripts. Without a terminal and without --yes nothing changes.
+ */
+const confirmChange = async (preview: ConfirmationPreview, yes: boolean): Promise<boolean> => {
+  process.stderr.write(`${preview.preview}\n`);
+  if (yes) return true;
+  if (!process.stdin.isTTY) {
+    throw new ApiError(
+      'This changes what the judge flags and needs a yes. Nothing changed. Run it on a terminal to answer, or add --yes.',
+      400,
+      EXIT.usage,
+    );
+  }
+  return confirm('Make this change?');
 };
 
 const failOnOption = () =>
@@ -2224,13 +2254,8 @@ categories
   .action(
     run(async ({ client, out, project, opts }, id: string) => {
       const category = suiteRef(id);
-      if (!opts.yes) {
-        const found = await client.action<Row>('get_problem_category', { project, category });
-        if (!(await confirm(`Delete category ${found.id} ${found.title} and its ${found.problems} problems?`))) {
-          out.result({ deleted: false, id: found.id }, () => 'Not deleted.');
-          return EXIT.ok;
-        }
-      }
+      // QualiLoop answers with a preview of the category, its problems and any Do Not
+      // Flag line, asked on the terminal (or --yes): the judge stops checking for it.
       const result = await client.action<Row>('delete_problem_category', {
         project,
         category,
@@ -2277,7 +2302,8 @@ problems
     run(async ({ client, out, project, opts }, id: string) => {
       const problem = intArg(id);
       const what = opts.withCategory ? `problem ${problem} with its category and every problem in it` : `problem ${problem}`;
-      if (!opts.yes && !(await confirm(`Delete ${what}?`))) {
+      // With --never-flag, QualiLoop's preview asks instead, naming the Do Not Flag line too.
+      if (!opts.yes && !opts.neverFlag && !(await confirm(`Delete ${what}?`))) {
         out.result({ deleted: false, id: problem }, () => 'Not deleted.');
         return EXIT.ok;
       }

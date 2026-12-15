@@ -8,7 +8,7 @@
 
 import { resolveUrl, storedCredentials } from './config.js';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 /** Exit codes, documented in `qualiloop --help`. */
 export const EXIT = {
@@ -75,7 +75,32 @@ export interface ClientOptions {
   timeoutMs?: number;
   /** Who reads the answers: the CLI gets hints as commands, the MCP server as tool names. */
   kind?: 'cli' | 'mcp';
+  /**
+   * Answers a confirmation preview (a change to what the judge flags):
+   * true runs the change with its confirm token. Without one, `action` returns the
+   * preview as the result, for the agent to show the user (the MCP server).
+   */
+  confirmer?: (preview: ConfirmationPreview) => Promise<boolean>;
 }
+
+/** What the first call of a guarded action returns: nothing has changed yet. */
+export interface ConfirmationPreview {
+  confirmation_required: true;
+  action: string;
+  preview: string;
+  changes: string[];
+  affects: string;
+  confirm_token: string;
+  expires_in_seconds: number;
+}
+
+export const isConfirmationPreview = (value: unknown): value is ConfirmationPreview =>
+  Boolean(
+    value &&
+      typeof value === 'object' &&
+      (value as { confirmation_required?: unknown }).confirmation_required === true &&
+      typeof (value as { confirm_token?: unknown }).confirm_token === 'string',
+  );
 
 export interface RequestOptions {
   body?: unknown;
@@ -93,6 +118,7 @@ export class QualiloopClient {
   private readonly timeoutMs: number;
   /** Who reads the answers: hints name commands for the CLI, tools for the MCP server. */
   readonly kind: 'cli' | 'mcp';
+  private readonly confirmer?: (preview: ConfirmationPreview) => Promise<boolean>;
 
   constructor(options: ClientOptions = {}) {
     this.url = resolveUrl(options.url);
@@ -100,6 +126,7 @@ export class QualiloopClient {
     this.fetchImpl = options.fetchImpl || fetch;
     this.timeoutMs = options.timeoutMs ?? 120_000;
     this.kind = options.kind ?? 'mcp';
+    this.confirmer = options.confirmer;
   }
 
   /** The credential requests carry: an explicit one, QUALILOOP_TOKEN, or the stored sign-in. */
@@ -115,7 +142,8 @@ export class QualiloopClient {
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'User-Agent': `qualiloop-cli/${VERSION}`,
-      ...(this.kind === 'cli' ? { 'X-Qualiloop-Client': 'cli' } : {}),
+      // Hints name commands for the CLI; the change history shows which one made a change.
+      'X-Qualiloop-Client': this.kind,
       ...options.headers,
     };
     if (!options.anonymous) {
@@ -178,7 +206,7 @@ export class QualiloopClient {
         method: 'GET',
         headers: {
           'User-Agent': `qualiloop-cli/${VERSION}`,
-          ...(this.kind === 'cli' ? { 'X-Qualiloop-Client': 'cli' } : {}),
+          'X-Qualiloop-Client': this.kind,
           Authorization: `Bearer ${token}`,
         },
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -202,10 +230,25 @@ export class QualiloopClient {
     return { data: Buffer.from(await response.arrayBuffer()), filename };
   }
 
-  /** Run one shared action and return its result. */
+  /**
+   * Run one shared action and return its result.
+   *
+   * A change to what the judge flags answers first with a preview and a confirm
+   * token. With a `confirmer` (the CLI), the preview is answered there and, on
+   * yes, the same call is sent again with the token; on no, nothing changes and
+   * it fails. Without one (the MCP server), the preview is the result.
+   */
   async action<T = Record<string, unknown>>(name: string, args: Record<string, unknown> = {}): Promise<T> {
     const clean = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined));
     const body = await this.request<{ result: T }>('POST', `/v1/actions/${name}`, { body: clean });
-    return body.result;
+    if (!this.confirmer || !isConfirmationPreview(body.result)) return body.result;
+    const preview = body.result;
+    if (!(await this.confirmer(preview))) {
+      throw new ApiError('Not confirmed. Nothing changed.', 0, EXIT.failed);
+    }
+    const confirmed = await this.request<{ result: T }>('POST', `/v1/actions/${name}`, {
+      body: { ...clean, confirm_token: preview.confirm_token },
+    });
+    return confirmed.result;
   }
 }

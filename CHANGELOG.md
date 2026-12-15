@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Changes to what the judge flags now ask first. QualiLoop shows a preview of the change, and you answer y or n. Add `--yes` to answer yes in scripts. Without a terminal and without `--yes`, nothing changes.
+- The MCP server shows the same preview to the agent, which asks you before it confirms the change.
+- QualiLoop also runs a remote MCP server at `https://mcp.qualiloop.com/v1/mcp`, for clients that connect by URL.
+
 ## 0.4.0
 
 - Judging level: `qualiloop projects judging-level <simple|detailed> [project]` sets a project's default. Release gates carry a level too, and the project and gate details show it.

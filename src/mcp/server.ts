@@ -367,7 +367,9 @@ export const insideWorkspace = (file: string, root = workspaceRoot()): string =>
 /**
  * An action as an MCP tool. An action that deletes carries the rule to ask the
  * user in the conversation first in its own description, and is
- * marked destructive, so a client that confirms destructive tools asks too.
+ * marked destructive, so a client that confirms destructive tools asks too. So is
+ * one that changes what the judge flags: its first call returns a
+ * preview and a confirm token, passed to the agent as the result to show the user.
  */
 export const actionTool = (spec: ActionSpec): Tool => ({
   name: spec.name,
@@ -376,7 +378,7 @@ export const actionTool = (spec: ActionSpec): Tool => ({
   annotations: {
     title: spec.title,
     readOnlyHint: spec.read_only,
-    destructiveHint: !spec.read_only && spec.confirm === 'always',
+    destructiveHint: !spec.read_only && (spec.confirm === 'always' || spec.guarded === true),
     openWorldHint: spec.launches_work,
   },
 });

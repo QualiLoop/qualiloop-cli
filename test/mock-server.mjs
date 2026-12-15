@@ -38,6 +38,24 @@ const run = (number, passed) => ({
   minor_problems: 0,
 });
 
+/**
+ * A change to what the judge flags, as the backend's guard decides it:
+ * the first call answers with a preview, the call with its confirm_token runs.
+ */
+const guarded = (name, args, spec) => {
+  if (!spec || spec.read_only) return false;
+  if (spec.guarded) return true;
+  return (spec.guarded_arguments || []).some((argument) =>
+    argument === 'add_to_never_flag' || argument === 'add_instruction'
+      ? args[argument] === true
+      : argument === 'judging_level'
+        ? args[argument] !== undefined && args[argument] !== null
+        : argument in args,
+  );
+};
+
+export const confirmTokenFor = (name) => `qlc1.9999999999.mock-${name}`;
+
 export const startMock = async () => {
   const calls = [];
   // noProjects: the account has no project yet, so connect creates one.
@@ -46,10 +64,13 @@ export const startMock = async () => {
   const server = http.createServer(async (request, response) => {
     let raw = '';
     for await (const chunk of request) raw += chunk;
-    const body = raw ? JSON.parse(raw) : undefined;
+    const parsed = raw ? JSON.parse(raw) : undefined;
     const url = new URL(request.url, 'http://mock');
     const auth = request.headers.authorization || '';
-    calls.push({ method: request.method, path: url.pathname, body, headers: request.headers });
+    // A confirmed call is recorded with its arguments as sent the first time.
+    const { confirm_token: confirmToken, ...rest } = parsed && typeof parsed === 'object' ? parsed : {};
+    const body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? rest : parsed;
+    calls.push({ method: request.method, path: url.pathname, body, headers: request.headers, confirmToken });
 
     const send = (status, payload) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
@@ -664,6 +685,27 @@ export const startMock = async () => {
       };
       const make = results[name];
       if (!make) return send(404, { detail: `Unknown action '${name}'.` });
+      const spec = catalog.actions.find((item) => item.name === name);
+      if (guarded(name, args, spec)) {
+        if (confirmToken === undefined) {
+          return send(200, {
+            action: name,
+            result: {
+              confirmation_required: true,
+              action: name,
+              changes: [`Change for ${name}.`],
+              affects: 'Every conversation judged from now on.',
+              preview: `Confirmation needed. Nothing has changed yet.\nAction: ${spec.title} (${name}).`,
+              confirm_token: confirmTokenFor(name),
+              expires_in_seconds: 600,
+              next_step: 'Run the command on a terminal to answer yes or no, or add --yes.',
+            },
+          });
+        }
+        if (confirmToken !== confirmTokenFor(name)) {
+          return send(409, { detail: 'This confirm_token does not confirm this call.' });
+        }
+      }
       const result = make();
       if (result === null) return send(404, { detail: 'No test 999 in project. Call list_tests to see them.' });
       return send(200, { action: name, result });

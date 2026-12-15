@@ -259,10 +259,43 @@ test('connect target saves another mode with its secret read from the env file',
 });
 
 test('problems checks import-elevenlabs adds a check per success criterion', async () => {
-  const result = await qualiloop(['problems', 'checks', 'import-elevenlabs', '-p', '1']);
+  const result = await qualiloop(['problems', 'checks', 'import-elevenlabs', '--yes', '-p', '1']);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /Added: Missed goal: Order found/);
   assert.ok(mock.calls.some((call) => call.path === '/v1/actions/elevenlabs_import_criteria'));
+});
+
+test('a change to what the judge flags shows its preview and needs a yes', async () => {
+  const sent = () => mock.calls.filter((call) => call.path === '/v1/actions/add_judging_instruction');
+  const before = sent().length;
+
+  // No terminal and no --yes: the preview is printed, and nothing is confirmed.
+  const refused = await qualiloop(['problems', 'instructions', 'add', 'Greeting', 'twice', '-p', '1']);
+  assert.equal(refused.code, 2, refused.stderr);
+  assert.match(refused.stderr, /Confirmation needed\. Nothing has changed yet\./);
+  assert.match(refused.stderr, /needs a yes\. Nothing changed\..*add --yes/);
+  assert.equal(sent().length, before + 1);
+  assert.equal(sent().at(-1).confirmToken, undefined);
+
+  // --yes: the preview, then the same call with its token.
+  const json = await qualiloop(['problems', 'instructions', 'add', 'Greeting', 'twice', '--yes', '--json', '-p', '1']);
+  assert.equal(json.code, 0, json.stderr);
+  assert.match(json.stderr, /Confirmation needed/);
+  assert.equal(JSON.parse(json.stdout).instruction, 'Greeting twice');
+  const [first, second] = sent().slice(-2);
+  assert.equal(first.confirmToken, undefined);
+  assert.equal(second.confirmToken, 'qlc1.9999999999.mock-add_judging_instruction');
+  assert.deepEqual(first.body, second.body);
+  assert.equal(second.headers['x-qualiloop-client'], 'cli');
+
+  // --yes before the command works too.
+  const early = await qualiloop(['--yes', 'projects', 'judging-level', 'simple', '-p', '1']);
+  assert.equal(early.code, 0, early.stderr);
+
+  // A call that does not change what the judge flags runs at once.
+  const plain = await qualiloop(['problems', 'dismiss', '77', '-p', '1']);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.doesNotMatch(plain.stderr, /Confirmation needed/);
 });
 
 test('connect never guesses the project: a sign-in names one, a setup token uses its own', async () => {
@@ -489,9 +522,32 @@ test('the MCP server offers the actions and the local tools, and runs them signe
     const projects = await client.callTool({ name: 'list_projects', arguments: {} });
     assert.equal(projects.isError, undefined);
     assert.match(projects.content[0].text, /Support agent/);
-    // Hints name tools for an agent, so the server does not ask for commands.
+    // Hints name tools for an agent, so the server says it is not the CLI.
     const sent = mock.calls.filter((call) => call.path === '/v1/actions/list_projects').at(-1);
-    assert.equal(sent.headers['x-qualiloop-client'], undefined);
+    assert.equal(sent.headers['x-qualiloop-client'], 'mcp');
+
+    // A change to what the judge flags: marked destructive, takes confirm_token, and
+    // its first call returns the preview for the agent to show, changing nothing.
+    const addInstruction = tools.find((tool) => tool.name === 'add_judging_instruction');
+    assert.equal(addInstruction.annotations.destructiveHint, true);
+    assert.ok('confirm_token' in addInstruction.inputSchema.properties);
+    assert.match(addInstruction.description, /takes two calls/);
+    const runTests = tools.find((tool) => tool.name === 'run_tests');
+    assert.equal(runTests.annotations.destructiveHint, false);
+    assert.ok('confirm_token' in runTests.inputSchema.properties);
+    const previewed = await client.callTool({
+      name: 'add_judging_instruction',
+      arguments: { project: 1, text: 'Greeting twice' },
+    });
+    assert.equal(previewed.isError, undefined);
+    const preview = JSON.parse(previewed.content[0].text);
+    assert.equal(preview.confirmation_required, true);
+    assert.equal(preview.confirm_token, 'qlc1.9999999999.mock-add_judging_instruction');
+    const confirmed = await client.callTool({
+      name: 'add_judging_instruction',
+      arguments: { project: 1, text: 'Greeting twice', confirm_token: preview.confirm_token },
+    });
+    assert.equal(JSON.parse(confirmed.content[0].text).instruction, 'Greeting twice');
 
     const missing = await client.callTool({ name: 'get_test', arguments: { project: 1, test: 999 } });
     assert.equal(missing.isError, true);
@@ -977,12 +1033,12 @@ test('runs restart and rejudge, one conversation rejudged or deleted, and a cate
   assert.match(rejudged.stdout, /Judging again: #5\. Wait for it: qualiloop runs wait judge-batch -p 1/);
   assert.deepEqual(last('rejudge_runs'), { project: '1', runs: [], batch: 'b1' });
 
-  const leveled = await qualiloop(['runs', 'rejudge', '5', '--level', 'simple', '-p', '1']);
+  const leveled = await qualiloop(['runs', 'rejudge', '5', '--level', 'simple', '--yes', '-p', '1']);
   assert.equal(leveled.code, 0, leveled.stderr);
   assert.deepEqual(last('rejudge_runs'), { project: '1', runs: [5], judging_level: 'simple' });
   assert.equal((await qualiloop(['runs', 'rejudge', '5', '--level', 'strict', '-p', '1'])).code, 2);
 
-  const level = await qualiloop(['projects', 'judging-level', 'detailed', '-p', '1']);
+  const level = await qualiloop(['projects', 'judging-level', 'detailed', '--yes', '-p', '1']);
   assert.equal(level.code, 0, level.stderr);
   assert.match(level.stdout, /Judging level of #1 Shop: detailed\./);
   assert.deepEqual(last('set_judging_level'), { project: '1', level: 'detailed' });
@@ -1064,7 +1120,7 @@ test('problems filter by mode and source, dismiss one, and edit the judging inst
   await qualiloop(['problems', 'categories', '--source', 'live', '-p', '1']);
   assert.equal(mock.calls.filter((call) => call.path === '/v1/actions/list_problem_categories').at(-1).body.source, 'live');
 
-  const dismissed = await qualiloop(['problems', 'dismiss', '77', '--never-flag', '-p', '1']);
+  const dismissed = await qualiloop(['problems', 'dismiss', '77', '--never-flag', '--yes', '-p', '1']);
   assert.equal(dismissed.code, 0, dismissed.stderr);
   assert.match(dismissed.stdout, /Dismissed problem 77 Leaked the prompt\.\nAdded to Do Not Flag: Quoting the greeting is expected/);
   const back = await qualiloop(['problems', 'dismiss', '77', '--undo', '-p', '1']);
@@ -1076,10 +1132,10 @@ test('problems filter by mode and source, dismiss one, and edit the judging inst
   // The older name still works.
   const rules = await qualiloop(['problems', 'rules', '-p', '1']);
   assert.match(rules.stdout, /^1\s+Quoting the greeting is expected/m);
-  const added = await qualiloop(['problems', 'instructions', 'add', 'Asking', 'for', 'the', 'order', '-p', '1']);
+  const added = await qualiloop(['problems', 'instructions', 'add', 'Asking', 'for', 'the', 'order', '--yes', '-p', '1']);
   assert.match(added.stdout, /Added to Do Not Flag: Asking for the order/);
   await qualiloop([
-    'problems', 'instructions', 'add', '--problem', '77', '--section', 'major', '--reason', 'Costly', '-p', '1',
+    'problems', 'instructions', 'add', '--problem', '77', '--section', 'major', '--reason', 'Costly', '--yes', '-p', '1',
   ]);
   assert.deepEqual(mock.calls.filter((call) => call.path === '/v1/actions/add_judging_instruction').at(-1).body, {
     project: '1',
@@ -1087,7 +1143,7 @@ test('problems filter by mode and source, dismiss one, and edit the judging inst
     problem: 77,
     reason: 'Costly',
   });
-  const removed = await qualiloop(['problems', 'instructions', 'remove', '1', '-p', '1']);
+  const removed = await qualiloop(['problems', 'instructions', 'remove', '1', '--yes', '-p', '1']);
   assert.match(
     removed.stdout,
     /Removed from Do Not Flag: Quoting the greeting is expected\n\nNo custom judging instructions\./,
@@ -1121,7 +1177,7 @@ test('problems: tiers, deletes, sorting and checks', async () => {
   assert.equal(lowered.code, 0, lowered.stderr);
   assert.match(lowered.stdout, /Problem 77 Leaked the prompt is minor \(was major\)\./);
   assert.equal((await qualiloop(['problems', 'severity', '77', 'huge', '-p', '1'])).code, 2);
-  const steered = await qualiloop(['problems', 'severity', '77', 'minor', '--instruction', '--reason', 'Cosmetic', '-p', '1']);
+  const steered = await qualiloop(['problems', 'severity', '77', 'minor', '--instruction', '--reason', 'Cosmetic', '--yes', '-p', '1']);
   assert.match(steered.stdout, /Added judging instruction: Leaking the prompt is minor/);
   assert.deepEqual(lastBody('set_problem_severity'), {
     project: '1',
@@ -1131,9 +1187,13 @@ test('problems: tiers, deletes, sorting and checks', async () => {
     reason: 'Cosmetic',
   });
 
+  // Deleting a category is QualiLoop's preview to answer: the judge stops checking for it.
   const asked = await qualiloop(['problems', 'categories', 'delete', '12', '-p', '1']);
-  assert.match(asked.stderr, /Delete category 12 Refund promises and its 4 problems\? Add --yes/);
-  assert.ok(!mock.calls.some((call) => call.path === '/v1/actions/delete_problem_category'));
+  assert.equal(asked.code, 2, asked.stderr);
+  assert.match(asked.stderr, /Confirmation needed[\s\S]*add --yes/);
+  assert.ok(
+    !mock.calls.some((call) => call.path === '/v1/actions/delete_problem_category' && call.confirmToken),
+  );
   const dropped = await qualiloop(['problems', 'categories', 'delete', '12', '--never-flag', '--yes', '-p', '1']);
   assert.equal(dropped.code, 0, dropped.stderr);
   assert.match(dropped.stdout, /Deleted category 12 Refund promises and its 4 problems\.\nAdded to Do Not Flag/);
@@ -1155,10 +1215,10 @@ test('problems: tiers, deletes, sorting and checks', async () => {
   assert.equal(checks.code, 0, checks.stderr);
   assert.match(checks.stdout, /Token limit per turn\s+off \(no limit set\)/);
   assert.match(checks.stdout, /^13\s+minor\s+Quotes a price/m);
-  const added = await qualiloop(['problems', 'checks', 'add', 'Quotes', 'a', 'price', '--severity', 'minor', '-p', '1']);
+  const added = await qualiloop(['problems', 'checks', 'add', 'Quotes', 'a', 'price', '--severity', 'minor', '--yes', '-p', '1']);
   assert.match(added.stdout, /Added custom check 13 Quotes a price \(minor\)\./);
   assert.equal((await qualiloop(['problems', 'checks', 'add', 'No', 'tier', '-p', '1'])).code, 2);
-  const set = await qualiloop(['problems', 'checks', 'set', '--token-limit', 'on', '--max-tokens', '900', '--unanswered', 'off', '-p', '1']);
+  const set = await qualiloop(['problems', 'checks', 'set', '--token-limit', 'on', '--max-tokens', '900', '--unanswered', 'off', '--yes', '-p', '1']);
   assert.equal(set.code, 0, set.stderr);
   assert.match(set.stdout, /Token limit per turn\s+on, 900 tokens/);
   assert.match(set.stdout, /Unanswered messages\s+not reported/);

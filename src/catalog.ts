@@ -9,7 +9,8 @@
  *
  * An action that deletes is marked (`confirm: always`) and says in
  * its description to ask the user first, and the catalog carries the operator
- * guide the in-app assistant works from, so both use QualiLoop alike.
+ * guide the in-app assistant works from, so both use QualiLoop alike. An action
+ * that changes what the judge flags is marked too (`guarded`).
  */
 
 import { readFileSync } from 'node:fs';
@@ -30,6 +31,13 @@ export interface ActionSpec {
   available: boolean;
   /** always for an action that deletes; missing from older servers. */
   confirm?: 'never' | 'always';
+  /**
+   * Every call changes what the judge flags: the first returns a preview
+   * and a confirm token. Missing from servers before it.
+   */
+  guarded?: boolean;
+  /** Arguments that make a call of it guarded, such as judging_instructions. */
+  guarded_arguments?: string[];
   /** Only a QualiLoop super admin may run it; never in the bundled copy. */
   super_admin_only?: boolean;
 }
